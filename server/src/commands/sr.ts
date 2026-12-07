@@ -11,6 +11,7 @@ import {
   todayKey,
 } from "../time.ts";
 import { cardsInSelection, type Card } from "./cards.ts";
+import { attachFields } from "./fields.ts";
 import { insertDeck, read as readDeck, requireKind, type Deck } from "./decks.ts";
 
 /**
@@ -100,7 +101,7 @@ function dailyLimits(db: Db, srDeckId: number, dayStartStr: string): DailyLimits
 const SR_SELECT = `
     SELECT s.id AS sId, s.sr_deck_id AS srDeckId, s.state, s.due_at AS dueAt,
            s.interval_days AS intervalDays, s.ease, s.reps, s.lapses, s.step,
-           k.id AS cardId, k.deck_id AS deckId, k.idx AS cardIndex, k.front, k.back,
+           k.id AS cardId, k.deck_id AS deckId, k.idx AS cardIndex,
            k.comment, k.story,
            d.name AS sourceDeckName
     FROM sr_card s
@@ -116,8 +117,7 @@ function toSrCard(row: Record<string, unknown>): SrCard {
       id: r.cardId,
       deckId: r.deckId,
       index: r.cardIndex,
-      front: r.front,
-      back: r.back,
+      fields: [],
       comment: r.comment,
       story: r.story,
     },
@@ -133,10 +133,15 @@ function toSrCard(row: Record<string, unknown>): SrCard {
 }
 
 function srCards(db: Db, sql: string, ...params: (string | number)[]): SrCard[] {
-  return db
+  const list = db
     .prepare(sql)
     .all(...params)
     .map((row) => toSrCard(row));
+  attachFields(
+    db,
+    list.map((entry) => entry.card),
+  );
+  return list;
 }
 
 /**

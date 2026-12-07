@@ -3,6 +3,7 @@ import type { Db } from "../db.ts";
 import * as cards from "./cards.ts";
 import * as categories from "./categories.ts";
 import * as decks from "./decks.ts";
+import * as fields from "./fields.ts";
 import * as prompts from "./prompts.ts";
 import * as sr from "./sr.ts";
 
@@ -23,6 +24,7 @@ export const COMMANDS: Record<string, Command> = {
   create_deck: decks.create_deck,
   update_deck: decks.update_deck,
   delete_deck: decks.delete_deck,
+  set_shown_first: fields.set_shown_first,
 
   list_cards: cards.list_cards,
   list_selection: cards.list_selection,

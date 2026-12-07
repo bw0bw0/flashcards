@@ -1,6 +1,7 @@
 import { int, optInt, optStr, str, type Args } from "../args.ts";
-import { invalid, type Db } from "../db.ts";
+import { invalid, transaction, type Db } from "../db.ts";
 import { nowString } from "../time.ts";
+import { deckFields, fieldNames, insertFields, syncFields, type DeckField } from "./fields.ts";
 
 export type DeckKind = "normal" | "sr";
 
@@ -23,6 +24,8 @@ export interface Deck {
   newPerDay: number;
   /** SR decks only: how many review-state cards may be shown per day. */
   reviewPerDay: number;
+  /** Normal decks only: what each card holds, in order. */
+  fields: DeckField[];
 }
 
 const DECK_SELECT = `
@@ -40,14 +43,18 @@ const DECK_SELECT = `
     FROM deck d
     LEFT JOIN category c ON c.id = d.category_id`;
 
-function toDeck(row: Record<string, unknown>): Deck {
-  return { ...(row as unknown as Deck), kind: row.kind === "sr" ? "sr" : "normal" };
+function toDeck(db: Db, row: Record<string, unknown>): Deck {
+  return {
+    ...(row as unknown as Deck),
+    kind: row.kind === "sr" ? "sr" : "normal",
+    fields: deckFields(db, row.id as number),
+  };
 }
 
 export function read(db: Db, id: number): Deck {
   const row = db.prepare(`${DECK_SELECT} WHERE d.id = :id`).get({ now: nowString(), id });
   if (!row) throw invalid("deck not found");
-  return toDeck(row);
+  return toDeck(db, row);
 }
 
 /**
@@ -73,20 +80,25 @@ export function list_decks(db: Db): Deck[] {
       `${DECK_SELECT} ORDER BY c.position IS NULL, c.position, c.name, d.position, d.name`,
     )
     .all({ now: nowString() })
-    .map(toDeck);
+    .map((row) => toDeck(db, row));
 }
 
 export function get_deck(db: Db, args: Args): Deck {
   return read(db, int(args, "id"));
 }
 
+/** `fields` lists the names of the deck's fields; Front and Back by default. */
 export function create_deck(db: Db, args: Args): Deck {
-  return insertDeck(
-    db,
-    str(args, "name"),
-    optInt(args, "categoryId"),
-    optStr(args, "description"),
-    "normal",
+  const fields = fieldNames(args);
+  return transaction(db, () =>
+    insertDeck(
+      db,
+      str(args, "name"),
+      optInt(args, "categoryId"),
+      optStr(args, "description"),
+      "normal",
+      fields,
+    ),
   );
 }
 
@@ -97,6 +109,7 @@ export function insertDeck(
   categoryId: number | null,
   description: string | null,
   kind: DeckKind,
+  fields: string[] = [],
 ): Deck {
   name = name.trim();
   if (!name) throw invalid("deck name cannot be empty");
@@ -109,18 +122,30 @@ export function insertDeck(
        VALUES (?, ?, ?, ?, ?, ?)`,
     )
     .run(categoryId, name, description ?? "", kind, position, nowString());
-  return read(db, Number(result.lastInsertRowid));
+  const id = Number(result.lastInsertRowid);
+  if (kind === "normal") insertFields(db, id, fields);
+  return read(db, id);
 }
 
+/**
+ * `fields`, when given, is the deck's new list of fields as `{ id, name }`
+ * (see `syncFields`); leaving it out keeps the fields as they are.
+ */
 export function update_deck(db: Db, args: Args): Deck {
   const id = int(args, "id");
   const name = str(args, "name").trim();
   if (!name) throw invalid("deck name cannot be empty");
-  const result = db
-    .prepare("UPDATE deck SET name = ?, category_id = ?, description = ? WHERE id = ?")
-    .run(name, optInt(args, "categoryId"), optStr(args, "description") ?? "", id);
-  if (result.changes === 0) throw invalid("deck not found");
-  return read(db, id);
+  return transaction(db, () => {
+    const result = db
+      .prepare("UPDATE deck SET name = ?, category_id = ?, description = ? WHERE id = ?")
+      .run(name, optInt(args, "categoryId"), optStr(args, "description") ?? "", id);
+    if (result.changes === 0) throw invalid("deck not found");
+    if (args.fields !== undefined && args.fields !== null) {
+      requireKind(db, id, "normal");
+      syncFields(db, id, args.fields);
+    }
+    return read(db, id);
+  });
 }
 
 /**

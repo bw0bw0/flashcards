@@ -1,31 +1,33 @@
 import { bool, int, optStr, selection, str, type Args, type CardSelection } from "../args.ts";
 import { invalid, transaction, type Db } from "../db.ts";
 import { requireKind } from "./decks.ts";
+import { attachFields, deckFields, valuesArg, writeValues, type CardField } from "./fields.ts";
 
 export interface Card {
   id: number;
   deckId: number;
   /** Position of the card inside its deck, 1-based. */
   index: number;
-  front: string;
-  back: string;
+  /** One entry per field of the deck, in the deck's order. */
+  fields: CardField[];
   comment: string;
   story: string;
 }
 
 export const CARD_SELECT =
-  "SELECT id, deck_id AS deckId, idx AS \"index\", front, back, comment, story FROM card";
+  "SELECT id, deck_id AS deckId, idx AS \"index\", comment, story FROM card";
 
 function read(db: Db, id: number): Card {
   const row = db.prepare(`${CARD_SELECT} WHERE id = ?`).get(id);
   if (!row) throw invalid("card not found");
-  return row as unknown as Card;
+  return attachFields(db, [row as unknown as Card])[0];
 }
 
 function cardsOfDeck(db: Db, deckId: number): Card[] {
-  return db
-    .prepare(`${CARD_SELECT} WHERE deck_id = ? ORDER BY idx`)
-    .all(deckId) as unknown as Card[];
+  return attachFields(
+    db,
+    db.prepare(`${CARD_SELECT} WHERE deck_id = ? ORDER BY idx`).all(deckId) as unknown as Card[],
+  );
 }
 
 /** Resolves a whole-deck or sliced selection into the cards it covers. */
@@ -33,9 +35,12 @@ export function cardsInSelection(db: Db, sel: CardSelection): Card[] {
   const from = sel.fromIndex ?? Number.MIN_SAFE_INTEGER;
   const to = sel.toIndex ?? Number.MAX_SAFE_INTEGER;
   if (from > to) throw invalid("slice starts after it ends");
-  return db
-    .prepare(`${CARD_SELECT} WHERE deck_id = ? AND idx BETWEEN ? AND ? ORDER BY idx`)
-    .all(sel.deckId, from, to) as unknown as Card[];
+  return attachFields(
+    db,
+    db
+      .prepare(`${CARD_SELECT} WHERE deck_id = ? AND idx BETWEEN ? AND ? ORDER BY idx`)
+      .all(sel.deckId, from, to) as unknown as Card[],
+  );
 }
 
 /**
@@ -62,44 +67,40 @@ export function list_selection(db: Db, args: Args): Card[] {
   return cardsInSelection(db, selection(args, "selection"));
 }
 
+/** `values` maps field ids to text; at least one must be filled in. */
 export function create_card(db: Db, args: Args): Card {
   const deckId = int(args, "deckId");
-  const front = str(args, "front");
-  if (!front.trim()) throw invalid("the front of a card cannot be empty");
   requireKind(db, deckId, "normal");
-  const { idx } = db
-    .prepare("SELECT COALESCE(MAX(idx), 0) + 1 AS idx FROM card WHERE deck_id = ?")
-    .get(deckId) as { idx: number };
-  const result = db
-    .prepare(
-      `INSERT INTO card (deck_id, idx, front, back, comment, story) VALUES (?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      deckId,
-      idx,
-      front.trim(),
-      optStr(args, "back") ?? "",
-      optStr(args, "comment") ?? "",
-      optStr(args, "story") ?? "",
-    );
-  return read(db, Number(result.lastInsertRowid));
+  const values = valuesArg(db, args, deckId);
+  return transaction(db, () => {
+    const { idx } = db
+      .prepare("SELECT COALESCE(MAX(idx), 0) + 1 AS idx FROM card WHERE deck_id = ?")
+      .get(deckId) as { idx: number };
+    const result = db
+      .prepare(`INSERT INTO card (deck_id, idx, comment, story) VALUES (?, ?, ?, ?)`)
+      .run(deckId, idx, optStr(args, "comment") ?? "", optStr(args, "story") ?? "");
+    const id = Number(result.lastInsertRowid);
+    writeValues(db, id, values);
+    return read(db, id);
+  });
 }
 
 export function update_card(db: Db, args: Args): Card {
   const id = int(args, "id");
-  const front = str(args, "front");
-  if (!front.trim()) throw invalid("the front of a card cannot be empty");
-  const result = db
-    .prepare("UPDATE card SET front = ?, back = ?, comment = ?, story = ? WHERE id = ?")
-    .run(
-      front.trim(),
-      optStr(args, "back") ?? "",
+  const row = db.prepare("SELECT deck_id FROM card WHERE id = ?").get(id) as
+    | { deck_id: number }
+    | undefined;
+  if (!row) throw invalid("card not found");
+  const values = valuesArg(db, args, row.deck_id);
+  return transaction(db, () => {
+    db.prepare("UPDATE card SET comment = ?, story = ? WHERE id = ?").run(
       optStr(args, "comment") ?? "",
       optStr(args, "story") ?? "",
       id,
     );
-  if (result.changes === 0) throw invalid("card not found");
-  return read(db, id);
+    writeValues(db, id, values);
+    return read(db, id);
+  });
 }
 
 export function delete_card(db: Db, args: Args): null {
@@ -179,16 +180,29 @@ export function extractArray(text: string): unknown[] {
 }
 
 /**
- * Reads one field of an imported card, accepting its aliases. Returns
- * `undefined` when the entry is unusable (several aliases at once, or not a
- * string), so the card is skipped.
+ * Reads one field of an imported card, accepting its aliases. Keys match
+ * without regard to case. Returns `undefined` when the entry is unusable
+ * (several aliases at once, or not a string), so the card is skipped.
  */
 function aliasedField(item: Record<string, unknown>, names: string[]): string | undefined {
-  const present = names.filter((name) => name in item);
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  const present = Object.keys(item).filter((key) => wanted.has(key.toLowerCase()));
   if (present.length === 0) return "";
   if (present.length > 1) return undefined;
   const value = item[present[0]];
   return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * The keys an import accepts for each field of a deck: its name, and for the
+ * first two fields the old front/back names and their aliases.
+ */
+function importKeys(names: string[]): string[][] {
+  const aliases = [
+    ["front", "term", "question"],
+    ["back", "definition", "answer"],
+  ];
+  return names.map((name, i) => [name, ...(aliases[i] ?? [])]);
 }
 
 export interface ImportResult {
@@ -198,23 +212,24 @@ export interface ImportResult {
 }
 
 /**
- * Imports cards into a normal deck. Cards are numbered in the order they
- * appear, continuing from the end of the deck unless `replace` is set.
+ * Imports cards into a normal deck. Each entry is keyed by field name (see
+ * `importKeys`). Cards are numbered in the order they appear, continuing from
+ * the end of the deck unless `replace` is set.
  */
 export function import_cards(db: Db, args: Args): ImportResult {
   const deckId = int(args, "deckId");
   const replace = bool(args, "replace");
   const items = extractArray(str(args, "json"));
   requireKind(db, deckId, "normal");
+  const fields = deckFields(db, deckId);
+  const keys = importKeys(fields.map((field) => field.name));
 
   const { imported, skipped } = transaction(db, () => {
     if (replace) db.prepare("DELETE FROM card WHERE deck_id = ?").run(deckId);
     let { idx } = db
       .prepare("SELECT COALESCE(MAX(idx), 0) AS idx FROM card WHERE deck_id = ?")
       .get(deckId) as { idx: number };
-    const insert = db.prepare(
-      `INSERT INTO card (deck_id, idx, front, back, comment, story) VALUES (?, ?, ?, ?, ?, ?)`,
-    );
+    const insert = db.prepare(`INSERT INTO card (deck_id, idx, comment, story) VALUES (?, ?, ?, ?)`);
     let imported = 0;
     let skipped = 0;
     for (const item of items) {
@@ -223,22 +238,25 @@ export function import_cards(db: Db, args: Args): ImportResult {
         continue;
       }
       const entry = item as Record<string, unknown>;
-      const front = aliasedField(entry, ["front", "term", "question"]);
-      const back = aliasedField(entry, ["back", "definition", "answer"]);
+      const texts = keys.map((names) => aliasedField(entry, names));
       const comment = aliasedField(entry, ["comment", "note", "notes"]);
       const story = aliasedField(entry, ["story"]);
       if (
-        front === undefined ||
-        back === undefined ||
+        texts.some((text) => text === undefined) ||
         comment === undefined ||
         story === undefined ||
-        !front.trim()
+        !texts.some((text) => text!.trim())
       ) {
         skipped++;
         continue;
       }
       idx++;
-      insert.run(deckId, idx, front.trim(), back.trim(), comment.trim(), story.trim());
+      const result = insert.run(deckId, idx, comment.trim(), story.trim());
+      writeValues(
+        db,
+        Number(result.lastInsertRowid),
+        new Map(fields.map((field, i) => [field.id, texts[i]!])),
+      );
       imported++;
     }
     return { imported, skipped };
@@ -256,8 +274,7 @@ export function export_cards(db: Db, args: Args): string {
   return JSON.stringify(
     cards.map((card) => ({
       index: card.index,
-      front: card.front,
-      back: card.back,
+      ...Object.fromEntries(card.fields.map((field) => [field.name, field.value])),
       comment: card.comment,
       story: card.story,
     })),

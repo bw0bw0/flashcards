@@ -132,12 +132,12 @@ test("an old local database can be imported, WAL included", async () => {
     const decks = await post("list_decks", {});
     assert.deepEqual(decks.body.map((d: { name: string }) => d.name), ["Old deck"]);
     const cards = await post("list_cards", { deckId: decks.body[0].id });
-    assert.equal(cards.body[0].front, "old card");
+    assert.equal(cards.body[0].fields[0].value, "old card");
     assert.equal((await post("list_story_prompts", {})).body.length, 0);
 
     // The imported database was migrated to the current schema.
     const version = store.db.prepare("PRAGMA user_version").get() as { user_version: number };
-    assert.equal(version.user_version, 3);
+    assert.equal(version.user_version, 4);
     // No scratch directories left behind.
     assert.deepEqual(
       readdirSync(join(dir, "server")).filter((name) => name.startsWith(".import-")),

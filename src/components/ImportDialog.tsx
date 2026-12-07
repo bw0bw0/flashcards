@@ -2,22 +2,33 @@ import { useState } from "react";
 
 import { api, copyToClipboard, pasteFromClipboard } from "../api";
 import { useAction, useLoader } from "../hooks";
-import type { ImportResult } from "../types";
+import type { Deck, ImportResult } from "../types";
 import { Modal } from "./Modal";
 import { ErrorBanner } from "./Screen";
 
-const EXAMPLE = `[
-  { "front": "犬", "back": "dog", "comment": "inu" },
-  { "front": "猫", "back": "cat", "comment": "neko" }
-]`;
+/** A two-card example keyed by the deck's own field names. */
+function example(deck: Deck): string {
+  const samples = [
+    ["dog", "いぬ", "犬", "inu"],
+    ["cat", "ねこ", "猫", "neko"],
+  ];
+  const lines = samples.map((sample) => {
+    const entry: Record<string, string> = {};
+    deck.fields.forEach((field, i) => (entry[field.name] = sample[i] ?? "…"));
+    entry.comment = sample[3];
+    return `  ${JSON.stringify(entry).replace(/,"/g, ', "').replace(/":/g, '": ')}`;
+  });
+  return `[\n${lines.join(",\n")}\n]`;
+}
 
 interface Props {
-  deckId: number;
+  deck: Deck;
   onClose: () => void;
   onImported: () => Promise<void>;
 }
 
-export function ImportDialog({ deckId, onClose, onImported }: Props) {
+export function ImportDialog({ deck, onClose, onImported }: Props) {
+  const deckId = deck.id;
   const [json, setJson] = useState("");
   const [replace, setReplace] = useState(false);
   const [result, setResult] = useState<ImportResult | null>(null);
@@ -58,15 +69,22 @@ export function ImportDialog({ deckId, onClose, onImported }: Props) {
     >
       <ErrorBanner message={action.error} />
       <div className="notice">
-        A JSON array of objects with <code>front</code>, and optionally{" "}
-        <code>back</code>, <code>comment</code> and <code>story</code>. Cards are
-        numbered in the order they appear.
+        A JSON array of objects with one key per field of the deck (
+        {deck.fields.map((field, i) => (
+          <span key={field.id}>
+            {i > 0 && ", "}
+            <code>{field.name}</code>
+          </span>
+        ))}
+        ), and optionally <code>comment</code> and <code>story</code>. Fields
+        left out stay empty. <code>front</code> and <code>back</code> also work
+        for the first two fields. Cards are numbered in the order they appear.
       </div>
       <textarea
         className="mono"
         rows={10}
         value={json}
-        placeholder={EXAMPLE}
+        placeholder={example(deck)}
         onChange={(event) => setJson(event.target.value)}
       />
       <label className="checkbox">
@@ -80,7 +98,7 @@ export function ImportDialog({ deckId, onClose, onImported }: Props) {
       {result && (
         <div className="notice">
           Imported {result.imported} cards
-          {result.skipped > 0 && `, skipped ${result.skipped} without a front`}. The
+          {result.skipped > 0 && `, skipped ${result.skipped} that were empty or malformed`}. The
           deck now has {result.total}.
         </div>
       )}

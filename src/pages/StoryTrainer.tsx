@@ -31,7 +31,15 @@ export function StoryTrainer() {
   const fromIndex = parseIndex(params.get("from"));
   const toIndex = parseIndex(params.get("to"));
   const shuffle = params.get("shuffle") === "1";
-  const reversed = params.get("reversed") === "1";
+  const first = params.get("first");
+  // Parsed once per session, so the set keeps its identity across renders.
+  const shownFirst = useMemo(
+    () =>
+      first
+        ? new Set(first.split(",").map(Number).filter(Number.isFinite))
+        : undefined,
+    [first],
+  );
 
   const deck = useLoader(() => api.getDeck(id), [id]);
   const cards = useLoader(
@@ -124,7 +132,7 @@ export function StoryTrainer() {
           <CardFace
             card={card}
             revealed={revealed}
-            reversed={reversed}
+            shownFirst={shownFirst}
             onReveal={() => setRevealed(true)}
           />
           <div className="row">

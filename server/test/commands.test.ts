@@ -2,6 +2,7 @@
 // Ported from the Rust backend's tests.
 
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import type { Args } from "../src/args.ts";
@@ -16,6 +17,13 @@ function call(db: Db, name: string, args: Args = {}): any {
 }
 
 const fresh = () => openDb(":memory:");
+/** The text of a card's `i`th field. */
+const text = (card: any, i = 0): string => card.fields[i].value;
+/** A `values` argument for a deck's fields, in order. */
+function values(db: Db, deckId: number, ...texts: string[]): Record<string, string> {
+  const fields = call(db, "get_deck", { id: deckId }).fields;
+  return Object.fromEntries(texts.map((t, i) => [String(fields[i].id), t]));
+}
 const whole = (deckId: number) => ({ deckId, fromIndex: null, toIndex: null });
 const slice = (deckId: number, fromIndex: number, toIndex: number) => ({ deckId, fromIndex, toIndex });
 
@@ -52,7 +60,7 @@ test("migrations apply and are idempotent", () => {
 test("deleting a deck cascades to its cards", () => {
   const db = fresh();
   db.exec("INSERT INTO deck (id, name, kind, created_at) VALUES (1, 'd', 'normal', '')");
-  db.exec("INSERT INTO card (deck_id, idx, front) VALUES (1, 1, 'a')");
+  db.exec("INSERT INTO card (deck_id, idx) VALUES (1, 1)");
   db.exec("DELETE FROM deck WHERE id = 1");
   assert.equal((db.prepare("SELECT COUNT(*) AS n FROM card").get() as any).n, 0);
 });
@@ -63,14 +71,14 @@ function seeded(): Db {
   const db = fresh();
   db.exec("INSERT INTO deck (id, name, kind, created_at) VALUES (1, 'deck', 'normal', '')");
   for (let i = 1; i <= 5; i++) {
-    db.prepare("INSERT INTO card (deck_id, idx, front) VALUES (1, ?, ?)").run(i, `card ${i}`);
+    db.prepare("INSERT INTO card (deck_id, idx, comment) VALUES (1, ?, ?)").run(i, `card ${i}`);
   }
   return db;
 }
 
 const fronts = (db: Db) =>
-  (db.prepare("SELECT front FROM card WHERE deck_id = 1 ORDER BY idx").all() as any[]).map(
-    (r) => r.front,
+  (db.prepare("SELECT comment FROM card WHERE deck_id = 1 ORDER BY idx").all() as any[]).map(
+    (r) => r.comment,
   );
 const idAt = (db: Db, idx: number) =>
   (db.prepare("SELECT id FROM card WHERE deck_id = 1 AND idx = ?").get(idx) as any).id;
@@ -147,7 +155,7 @@ test("importing numbers cards in order", () => {
   const db = fresh();
   const deckId = deckWithCards(db, "Kanji", 3);
   assert.deepEqual(
-    call(db, "list_cards", { deckId }).map((c: any) => [c.index, c.front]),
+    call(db, "list_cards", { deckId }).map((c: any) => [c.index, text(c)]),
     [
       [1, "front 1"],
       [2, "front 2"],
@@ -209,30 +217,30 @@ test("cards can be edited, reordered and exported", () => {
   const card = call(db, "list_cards", { deckId })[0];
   const updated = call(db, "update_card", {
     id: card.id,
-    front: "水",
-    back: "water",
+    values: values(db, deckId, "水", "water"),
     comment: "mizu",
     story: "a river runs through it",
   });
-  assert.equal(updated.front, "水");
+  assert.equal(text(updated), "水");
+  assert.equal(text(updated, 1), "water");
   assert.equal(updated.story, "a river runs through it");
-  assert.throws(() => call(db, "update_card", { id: card.id, front: "  " }));
+  assert.throws(() => call(db, "update_card", { id: card.id, values: values(db, deckId, "  ") }));
 
   const reordered = call(db, "move_card", { id: card.id, toIndex: 3 });
-  assert.equal(reordered.at(-1).front, "水");
+  assert.equal(text(reordered.at(-1)), "水");
   assert.equal(reordered.at(-1).index, 3);
 
   const picked = call(db, "list_selection", { selection: slice(deckId, 3, 3) });
   assert.equal(picked.length, 1);
-  assert.equal(picked[0].front, "水");
+  assert.equal(text(picked[0]), "水");
 
   const exported: string = call(db, "export_cards", { deckId });
   assert.ok(exported.includes('"story": "a river runs through it"'));
-  assert.ok(exported.includes('"index": 1,\n    "front"'));
+  assert.ok(exported.includes('"index": 1,\n    "Front": "front 2",\n    "Back": "back 2"'));
 
   const copy = call(db, "create_deck", { name: "Copy", categoryId: null, description: null });
   assert.equal(call(db, "import_cards", { deckId: copy.id, json: exported, replace: false }).imported, 3);
-  assert.equal(call(db, "list_cards", { deckId: copy.id })[2].front, "水");
+  assert.equal(text(call(db, "list_cards", { deckId: copy.id })[2]), "水");
 });
 
 test("story prompts survive a round trip", () => {
@@ -420,8 +428,8 @@ test("a story request carries the prompt and the selected cards", () => {
   assert.equal(request.cardCount, 3);
   assert.ok(request.text.includes("Write a short mnemonic."));
   assert.ok(request.text.includes("cards 2-4"));
-  assert.ok(request.text.includes('"front": "front 3"'));
-  assert.ok(request.text.includes('"index": 3,\n    "front"'));
+  assert.ok(request.text.includes('"Front": "front 3"'));
+  assert.ok(request.text.includes('"index": 3,\n    "Front"'));
   assert.ok(!request.text.includes("front 5"));
   assert.throws(() =>
     call(db, "build_story_request", { promptId: prompt.id, selection: slice(deckId, 90, 99) }),
@@ -469,4 +477,187 @@ test("humanises delays", () => {
   assert.equal(humanise(1440), "1d");
   assert.equal(humanise(1440 * 45), "2mo");
   assert.equal(humanise(1440 * 400), "1.1y");
+});
+
+// ---- fields
+
+test("new decks get Front and Back unless told otherwise", () => {
+  const db = fresh();
+  const plain = call(db, "create_deck", { name: "Plain", categoryId: null, description: null });
+  assert.deepEqual(
+    plain.fields.map((f: any) => [f.name, f.position, f.shownFirst]),
+    [
+      ["Front", 1, true],
+      ["Back", 2, false],
+    ],
+  );
+  const vocab = call(db, "create_deck", {
+    name: "Vocab",
+    categoryId: null,
+    description: null,
+    fields: [" English ", "Kana", "Kanji"],
+  });
+  assert.deepEqual(vocab.fields.map((f: any) => f.name), ["English", "Kana", "Kanji"]);
+  assert.throws(() => call(db, "create_deck", { name: "x", fields: [] }), /at least one/);
+  assert.throws(() => call(db, "create_deck", { name: "x", fields: ["a", "A"] }), /two fields/);
+  assert.throws(() => call(db, "create_deck", { name: "x", fields: ["Comment"] }));
+  assert.equal(call(db, "list_decks").length, 2);
+});
+
+test("cards keep a value per field and need at least one", () => {
+  const db = fresh();
+  const deck = call(db, "create_deck", {
+    name: "Vocab",
+    categoryId: null,
+    description: null,
+    fields: ["English", "Kana", "Kanji"],
+  });
+  const [english, kana] = deck.fields;
+  const card = call(db, "create_card", {
+    deckId: deck.id,
+    values: { [english.id]: "zero", [kana.id]: " ゼロ " },
+  });
+  assert.deepEqual(
+    card.fields.map((f: any) => [f.name, f.value]),
+    [
+      ["English", "zero"],
+      ["Kana", "ゼロ"],
+      ["Kanji", ""],
+    ],
+  );
+  assert.throws(() => call(db, "create_card", { deckId: deck.id, values: {} }), /at least one/);
+  const other = call(db, "create_deck", { name: "Other", categoryId: null, description: null });
+  assert.throws(
+    () => call(db, "create_card", { deckId: deck.id, values: { [other.fields[0].id]: "x" } }),
+    /not in this deck/,
+  );
+});
+
+test("fields can be renamed, reordered, added and removed", () => {
+  const db = fresh();
+  const deckId = deckWithCards(db, "Words", 2);
+  const [front, back] = call(db, "get_deck", { id: deckId }).fields;
+  const updated = call(db, "update_deck", {
+    id: deckId,
+    name: "Words",
+    categoryId: null,
+    description: "",
+    fields: [{ id: back.id, name: "English" }, { name: "Kanji" }, { id: front.id, name: "Kana" }],
+  });
+  assert.deepEqual(updated.fields.map((f: any) => f.name), ["English", "Kanji", "Kana"]);
+  // The renamed field still asks first, wherever it moved to.
+  assert.deepEqual(updated.fields.map((f: any) => f.shownFirst), [false, false, true]);
+  let card = call(db, "list_cards", { deckId })[0];
+  assert.deepEqual(card.fields.map((f: any) => f.value), ["back 1", "", "front 1"]);
+
+  // Dropping the field that was shown first falls back to the first one.
+  const trimmed = call(db, "update_deck", {
+    id: deckId,
+    name: "Words",
+    categoryId: null,
+    description: "",
+    fields: [{ id: updated.fields[0].id, name: "English" }],
+  });
+  assert.deepEqual(trimmed.fields.map((f: any) => [f.name, f.shownFirst]), [["English", true]]);
+  card = call(db, "list_cards", { deckId })[0];
+  assert.deepEqual(card.fields.map((f: any) => f.value), ["back 1"]);
+  assert.equal((db.prepare("SELECT COUNT(*) AS n FROM card_value").get() as any).n, 2);
+
+  // Without `fields` they are left alone.
+  const renamed = call(db, "update_deck", { id: deckId, name: "W", categoryId: null });
+  assert.equal(renamed.fields.length, 1);
+});
+
+test("the fields shown first are remembered per deck", () => {
+  const db = fresh();
+  const deck = call(db, "create_deck", {
+    name: "Vocab",
+    categoryId: null,
+    description: null,
+    fields: ["English", "Kana", "Kanji"],
+  });
+  const [english, kana, kanji] = deck.fields;
+  const fields = call(db, "set_shown_first", { deckId: deck.id, fieldIds: [kana.id, kanji.id] });
+  assert.deepEqual(fields.map((f: any) => f.shownFirst), [false, true, true]);
+  const card = call(db, "create_card", { deckId: deck.id, values: { [english.id]: "one" } });
+  assert.deepEqual(card.fields.map((f: any) => f.shownFirst), [false, true, true]);
+  assert.throws(() => call(db, "set_shown_first", { deckId: deck.id, fieldIds: [] }));
+  const other = call(db, "create_deck", { name: "Other", categoryId: null, description: null });
+  assert.throws(() => call(db, "set_shown_first", { deckId: deck.id, fieldIds: [other.fields[0].id] }));
+});
+
+test("imports match fields by name, and front/back to the first two", () => {
+  const db = fresh();
+  const deck = call(db, "create_deck", {
+    name: "Vocab",
+    categoryId: null,
+    description: null,
+    fields: ["English", "Kana", "Kanji"],
+  });
+  const result = call(db, "import_cards", {
+    deckId: deck.id,
+    replace: false,
+    json: JSON.stringify([
+      { english: "seven", Kana: "なな", Kanji: "七", comment: "also しち" },
+      { front: "hello", back: "こんにちは" },
+      { kanji: "零" },
+      { English: "a", front: "b" },
+      { Kana: "" },
+    ]),
+  });
+  assert.deepEqual(result, { imported: 3, skipped: 2, total: 3 });
+  const cards = call(db, "list_cards", { deckId: deck.id });
+  assert.deepEqual(
+    cards.map((c: any) => c.fields.map((f: any) => f.value)),
+    [
+      ["seven", "なな", "七"],
+      ["hello", "こんにちは", ""],
+      ["", "", "零"],
+    ],
+  );
+  assert.equal(cards[0].comment, "also しち");
+});
+
+test("SR cards carry the fields of the deck they come from", () => {
+  const db = fresh();
+  const source = deckWithCards(db, "Source", 1);
+  const sr = srDeck(db, source);
+  assert.deepEqual(call(db, "get_deck", { id: sr }).fields, []);
+  const [entry] = call(db, "sr_queue", { srDeckId: sr });
+  assert.deepEqual(
+    entry.card.fields.map((f: any) => [f.name, f.value, f.shownFirst]),
+    [
+      ["Front", "front 1", true],
+      ["Back", "back 1", false],
+    ],
+  );
+});
+
+test("migrating turns front and back into fields", () => {
+  const db = new DatabaseSync(":memory:");
+  db.exec("PRAGMA foreign_keys = ON");
+  const before = MIGRATIONS.findIndex((sql) => sql.includes("CREATE TABLE deck_field"));
+  MIGRATIONS.slice(0, before).forEach((sql) => db.exec(sql));
+  db.exec(`PRAGMA user_version = ${before}`);
+  db.exec(`INSERT INTO deck (id, name, kind, created_at) VALUES (1, 'old', 'normal', ''),
+                                                               (2, 'sr', 'sr', '')`);
+  db.exec(`INSERT INTO card (deck_id, idx, front, back, story) VALUES (1, 1, '犬', 'dog', 's'),
+                                                                     (1, 2, '猫', '', '')`);
+  migrate(db);
+  assert.deepEqual(
+    call(db, "get_deck", { id: 1 }).fields.map((f: any) => [f.name, f.shownFirst]),
+    [
+      ["Front", true],
+      ["Back", false],
+    ],
+  );
+  assert.deepEqual(call(db, "get_deck", { id: 2 }).fields, []);
+  const cards = call(db, "list_cards", { deckId: 1 });
+  assert.deepEqual(
+    cards.map((c: any) => [c.fields.map((f: any) => f.value), c.story]),
+    [
+      [["犬", "dog"], "s"],
+      [["猫", ""], ""],
+    ],
+  );
 });

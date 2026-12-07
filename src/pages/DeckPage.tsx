@@ -22,8 +22,8 @@ export function DeckPage() {
   }
 
   return deck.data.kind === "sr" ? (
-    <SrDeckView deck={deck.data} reloadDeck={deck.reload} />
+    <SrDeckView key={deck.data.id} deck={deck.data} reloadDeck={deck.reload} />
   ) : (
-    <NormalDeckView deck={deck.data} reloadDeck={deck.reload} />
+    <NormalDeckView key={deck.data.id} deck={deck.data} reloadDeck={deck.reload} />
   );
 }

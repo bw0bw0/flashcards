@@ -1,22 +1,22 @@
+import { splitCard } from "../cards";
 import type { Card } from "../types";
 
 interface Props {
   card: Card;
   revealed: boolean;
-  /** Ask with the back and answer with the front. */
-  reversed?: boolean;
+  /** Field ids to ask with; the deck's choice when left out. */
+  shownFirst?: ReadonlySet<number>;
   onReveal: () => void;
 }
 
 /**
- * The card as the user sees it while training: the front alone until it is
- * revealed, then the back, the comment and the story. Reversed, the back is
- * asked and the front is the answer (a card without a back still shows its
- * front).
+ * The card as the user sees it while training: the fields it asks with until
+ * it is revealed, then the other fields, the comment and the story.
  */
-export function CardFace({ card, revealed, reversed = false, onReveal }: Props) {
-  const [question, answer] =
-    reversed && card.back ? [card.back, card.front] : [card.front, card.back];
+export function CardFace({ card, revealed, shownFirst, onReveal }: Props) {
+  const { question, answer } = splitCard(card, shownFirst);
+  // With several fields to reveal, say which is which.
+  const labelled = answer.length > 1;
   return (
     <div
       className="flashcard"
@@ -24,16 +24,21 @@ export function CardFace({ card, revealed, reversed = false, onReveal }: Props) 
         if (!revealed) onReveal();
       }}
     >
-      <div className="face">{question}</div>
+      {question.map((field) => (
+        <div key={field.fieldId} className="face">
+          {field.value}
+        </div>
+      ))}
 
       {revealed ? (
         <>
-          {answer && (
-            <>
-              <div className="divider" />
-              <div className="answer">{answer}</div>
-            </>
-          )}
+          {answer.length > 0 && <div className="divider" />}
+          {answer.map((field) => (
+            <div key={field.fieldId} className="answer">
+              {labelled && <span className="field-name">{field.name}</span>}
+              {field.value}
+            </div>
+          ))}
           {card.comment && <div className="comment">{card.comment}</div>}
           {card.story && <div className="story">{card.story}</div>}
         </>

@@ -22,14 +22,36 @@ export interface Deck {
   newPerDay: number;
   /** SR decks only: review-state cards shown per day. */
   reviewPerDay: number;
+  /** Normal decks only: what each card holds, in order. */
+  fields: DeckField[];
 }
+
+/** One of the pieces of information every card of a deck carries. */
+export interface DeckField {
+  id: number;
+  name: string;
+  position: number;
+  /** Whether training asks with this field by default. */
+  shownFirst: boolean;
+}
+
+/** A card's value for one of its deck's fields ("" when empty). */
+export interface CardField {
+  fieldId: number;
+  name: string;
+  value: string;
+  shownFirst: boolean;
+}
+
+/** Field values to save, by field id. */
+export type FieldValues = Record<number, string>;
 
 export interface Card {
   id: number;
   deckId: number;
   index: number;
-  front: string;
-  back: string;
+  /** One entry per field of the deck, in the deck's order. */
+  fields: CardField[];
   comment: string;
   story: string;
 }

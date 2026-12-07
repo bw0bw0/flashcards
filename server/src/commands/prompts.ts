@@ -3,6 +3,7 @@ import { invalid, transaction, type Db } from "../db.ts";
 import { nowString } from "../time.ts";
 import { cardsInSelection, extractArray } from "./cards.ts";
 import { read as readDeck } from "./decks.ts";
+import { deckFields } from "./fields.ts";
 
 export interface StoryPrompt {
   id: number;
@@ -87,8 +88,7 @@ export function build_story_request(db: Db, args: Args): StoryRequest {
   // The index the reply must echo back comes first.
   const payload = cards.map((card) => ({
     index: card.index,
-    front: card.front,
-    back: card.back,
+    ...Object.fromEntries(card.fields.map((field) => [field.name, field.value])),
     comment: card.comment,
   }));
 
@@ -116,12 +116,15 @@ interface StoryReply {
   story: string;
 }
 
-/** Mirrors the Rust (serde) parsing: wrong types make the entry unusable. */
-function parseReply(item: unknown): StoryReply | null {
+/**
+ * Mirrors the Rust (serde) parsing: wrong types make the entry unusable. The
+ * card's first field may come back as `front` or under its own name.
+ */
+function parseReply(item: unknown, firstField: string | null): StoryReply | null {
   if (typeof item !== "object" || item === null || Array.isArray(item)) return null;
   const v = item as Record<string, unknown>;
   const index = v.index ?? null;
-  const front = v.front ?? null;
+  const front = v.front ?? (firstField !== null ? v[firstField] : null) ?? null;
   const story = "story" in v ? v.story : "";
   if (index !== null && !Number.isSafeInteger(index)) return null;
   if (front !== null && typeof front !== "string") return null;
@@ -147,20 +150,23 @@ function describe(reply: StoryReply): string {
 
 /**
  * Attaches the stories from an LLM reply to the cards of a deck. Entries are
- * matched on the card index, falling back to an exact match on the front.
+ * matched on the card index, falling back to an exact match on the first
+ * field.
  */
 export function apply_story_response(db: Db, args: Args): ApplyResult {
   const deckId = int(args, "deckId");
   const items = extractArray(str(args, "response"));
+  const first = deckFields(db, deckId)[0] ?? null;
   return transaction(db, () => {
     let updated = 0;
     const unmatched: string[] = [];
     const byIndex = db.prepare("UPDATE card SET story = ? WHERE deck_id = ? AND idx = ?");
     const byFront = db.prepare(
-      "UPDATE card SET story = ? WHERE deck_id = ? AND lower(trim(front)) = lower(?)",
+      `UPDATE card SET story = ? WHERE deck_id = ? AND id IN (
+           SELECT card_id FROM card_value WHERE field_id = ? AND lower(trim(value)) = lower(?))`,
     );
     for (const item of items) {
-      const reply = parseReply(item);
+      const reply = parseReply(item, first?.name ?? null);
       if (!reply) {
         unmatched.push(canonicalJson(item));
         continue;
@@ -174,7 +180,7 @@ export function apply_story_response(db: Db, args: Args): ApplyResult {
         reply.index !== null ? Number(byIndex.run(story, deckId, reply.index).changes) : 0;
       if (changed === 0) {
         const front = reply.front?.trim();
-        if (front) changed = Number(byFront.run(story, deckId, front).changes);
+        if (front && first) changed = Number(byFront.run(story, deckId, first.id, front).changes);
       }
       if (changed === 0) unmatched.push(describe(reply));
       else updated += changed;

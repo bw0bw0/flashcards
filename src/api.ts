@@ -10,6 +10,8 @@ import type {
   CardSelection,
   Category,
   Deck,
+  DeckField,
+  FieldValues,
   Grade,
   GradeResult,
   ImportResult,
@@ -75,33 +77,31 @@ export const api = {
 
   listDecks: () => invoke<Deck[]>("list_decks"),
   getDeck: (id: number) => invoke<Deck>("get_deck", { id }),
-  createDeck: (name: string, categoryId: number | null, description: string) =>
-    invoke<Deck>("create_deck", { name, categoryId, description }),
+  createDeck: (
+    name: string,
+    categoryId: number | null,
+    description: string,
+    fields: string[],
+  ) => invoke<Deck>("create_deck", { name, categoryId, description, fields }),
+  /** `fields` (normal decks only) is the new list; entries without an id are added. */
   updateDeck: (
     id: number,
     name: string,
     categoryId: number | null,
     description: string,
-  ) => invoke<Deck>("update_deck", { id, name, categoryId, description }),
+    fields?: { id: number | null; name: string }[],
+  ) => invoke<Deck>("update_deck", { id, name, categoryId, description, fields }),
   deleteDeck: (id: number) => invoke<void>("delete_deck", { id }),
+  setShownFirst: (deckId: number, fieldIds: number[]) =>
+    invoke<DeckField[]>("set_shown_first", { deckId, fieldIds }),
 
   listCards: (deckId: number) => invoke<Card[]>("list_cards", { deckId }),
   listSelection: (selection: CardSelection) =>
     invoke<Card[]>("list_selection", { selection }),
-  createCard: (
-    deckId: number,
-    front: string,
-    back: string,
-    comment: string,
-    story: string,
-  ) => invoke<Card>("create_card", { deckId, front, back, comment, story }),
-  updateCard: (
-    id: number,
-    front: string,
-    back: string,
-    comment: string,
-    story: string,
-  ) => invoke<Card>("update_card", { id, front, back, comment, story }),
+  createCard: (deckId: number, values: FieldValues, comment: string, story: string) =>
+    invoke<Card>("create_card", { deckId, values, comment, story }),
+  updateCard: (id: number, values: FieldValues, comment: string, story: string) =>
+    invoke<Card>("update_card", { id, values, comment, story }),
   deleteCard: (id: number) => invoke<void>("delete_card", { id }),
   moveCard: (id: number, toIndex: number) =>
     invoke<Card[]>("move_card", { id, toIndex }),

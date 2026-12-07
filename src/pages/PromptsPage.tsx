@@ -7,7 +7,7 @@ import { useAction, useLoader } from "../hooks";
 import type { StoryPrompt } from "../types";
 
 const PLACEHOLDER = `Write a short, vivid mnemonic story for each card that links
-the front to the back. Keep every story under 40 words and
+its fields together. Keep every story under 40 words and
 mention the reading at least once.`;
 
 /** The library of instructions used to ask an LLM for card stories. */

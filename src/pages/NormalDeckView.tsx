@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
+import { joinValues, splitCard } from "../cards";
 import { CardEditor } from "../components/CardEditor";
 import { ExportDialog, ImportDialog } from "../components/ImportDialog";
 import { Field, Modal } from "../components/Modal";
@@ -105,12 +106,14 @@ export function NormalDeckView({ deck, reloadDeck }: Props) {
       )}
 
       <div className="deck-list">
-        {list.map((card) => (
+        {list.map((card) => {
+          const { question, answer } = splitCard(card);
+          return (
           <div key={card.id} className="card-row">
             <span className="idx">{card.index}</span>
             <div className="body" onClick={() => setEditing(card)}>
-              <div className="front">{card.front}</div>
-              {card.back && <div className="back">{card.back}</div>}
+              <div className="front">{joinValues(question)}</div>
+              {answer.length > 0 && <div className="back">{joinValues(answer)}</div>}
               <div className="flags">
                 {card.comment && <span className="badge">note</span>}
                 {card.story && <span className="badge sr">story</span>}
@@ -133,7 +136,8 @@ export function NormalDeckView({ deck, reloadDeck }: Props) {
               ↓
             </button>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {dialog === "edit" && (
@@ -146,7 +150,7 @@ export function NormalDeckView({ deck, reloadDeck }: Props) {
       )}
       {dialog === "import" && (
         <ImportDialog
-          deckId={deck.id}
+          deck={deck}
           onClose={() => setDialog(null)}
           onImported={reload}
         />
@@ -162,11 +166,11 @@ export function NormalDeckView({ deck, reloadDeck }: Props) {
         />
       )}
       {dialog === "train" && (
-        <TrainRangeDialog deck={deck} onClose={() => setDialog(null)} />
+        <TrainRangeDialog deck={deck} onClose={() => setDialog(null)} onSaved={reloadDeck} />
       )}
       {(dialog === "new-card" || editing) && (
         <CardEditor
-          deckId={deck.id}
+          deck={deck}
           card={editing ?? undefined}
           onClose={() => {
             setDialog(null);
@@ -179,21 +183,50 @@ export function NormalDeckView({ deck, reloadDeck }: Props) {
   );
 }
 
-/** Picks the slice a story session walks through before starting it. */
-function TrainRangeDialog({ deck, onClose }: { deck: Deck; onClose: () => void }) {
+/**
+ * Picks the slice a story session walks through, and the fields it asks
+ * with, before starting it. The fields picked become the deck's default.
+ */
+function TrainRangeDialog({
+  deck,
+  onClose,
+  onSaved,
+}: {
+  deck: Deck;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
   const navigate = useNavigate();
   const [fromIndex, setFromIndex] = useState<number | null>(null);
   const [toIndex, setToIndex] = useState<number | null>(null);
   const [shuffle, setShuffle] = useState(false);
-  const [reversed, setReversed] = useState(false);
+  const [shownFirst, setShownFirst] = useState<Set<number>>(
+    () => new Set(deck.fields.filter((field) => field.shownFirst).map((field) => field.id)),
+  );
+  const action = useAction();
 
-  function start() {
+  async function start() {
+    const ids = deck.fields.filter((field) => shownFirst.has(field.id)).map((field) => field.id);
+    const changed = deck.fields.some((field) => field.shownFirst !== shownFirst.has(field.id));
+    if (changed) {
+      if (!(await action.run(() => api.setShownFirst(deck.id, ids)))) return;
+      await onSaved();
+    }
     const query = new URLSearchParams();
     if (fromIndex !== null) query.set("from", String(fromIndex));
     if (toIndex !== null) query.set("to", String(toIndex));
     if (shuffle) query.set("shuffle", "1");
-    if (reversed) query.set("reversed", "1");
+    query.set("first", ids.join(","));
     navigate(`/deck/${deck.id}/story?${query.toString()}`);
+  }
+
+  function toggle(id: number, on: boolean) {
+    setShownFirst((current) => {
+      const next = new Set(current);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
   }
 
   return (
@@ -205,14 +238,19 @@ function TrainRangeDialog({ deck, onClose }: { deck: Deck; onClose: () => void }
           <button className="btn ghost" onClick={onClose}>
             Cancel
           </button>
-          <button className="btn primary" onClick={start}>
+          <button
+            className="btn primary"
+            onClick={start}
+            disabled={action.busy || shownFirst.size === 0}
+          >
             Start
           </button>
         </>
       }
     >
+      <ErrorBanner message={action.error} />
       <div className="notice">
-        Story mode walks through the deck front to back, one card at a time.
+        Story mode walks through the deck in order, one card at a time.
       </div>
       <Field label={`Cards (of ${deck.cardCount}, blank means all)`}>
         <RangeFields
@@ -234,14 +272,19 @@ function TrainRangeDialog({ deck, onClose }: { deck: Deck; onClose: () => void }
         />
         Shuffle the order
       </label>
-      <label className="checkbox">
-        <input
-          type="checkbox"
-          checked={reversed}
-          onChange={(event) => setReversed(event.target.checked)}
-        />
-        Show the back first
-      </label>
+      <div className="field">
+        <span>Show first</span>
+        {deck.fields.map((field) => (
+          <label key={field.id} className="checkbox">
+            <input
+              type="checkbox"
+              checked={shownFirst.has(field.id)}
+              onChange={(event) => toggle(field.id, event.target.checked)}
+            />
+            {field.name}
+          </label>
+        ))}
+      </div>
     </Modal>
   );
 }

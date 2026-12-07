@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api } from "../api";
+import { joinValues, splitCard } from "../cards";
 import { Field, Modal } from "../components/Modal";
 import { ErrorBanner, Screen } from "../components/Screen";
 import { SelectionPicker } from "../components/SelectionPicker";
@@ -288,7 +289,7 @@ function SrCardRow({
   return (
     <div className="card-row">
       <div className="body">
-        <div className="front">{entry.card.front}</div>
+        <div className="front">{joinValues(splitCard(entry.card).question)}</div>
         <div className="back">
           {entry.sourceDeckName} · #{entry.card.index}
         </div>
