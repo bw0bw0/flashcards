@@ -31,6 +31,7 @@ export function StoryTrainer() {
   const fromIndex = parseIndex(params.get("from"));
   const toIndex = parseIndex(params.get("to"));
   const shuffle = params.get("shuffle") === "1";
+  const reversed = params.get("reversed") === "1";
 
   const deck = useLoader(() => api.getDeck(id), [id]);
   const cards = useLoader(
@@ -120,7 +121,12 @@ export function StoryTrainer() {
 
       {card && (
         <div className="trainer">
-          <CardFace card={card} revealed={revealed} onReveal={() => setRevealed(true)} />
+          <CardFace
+            card={card}
+            revealed={revealed}
+            reversed={reversed}
+            onReveal={() => setRevealed(true)}
+          />
           <div className="row">
             <button className="btn" onClick={previous} disabled={position === 0}>
               ←

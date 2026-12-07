@@ -185,12 +185,14 @@ function TrainRangeDialog({ deck, onClose }: { deck: Deck; onClose: () => void }
   const [fromIndex, setFromIndex] = useState<number | null>(null);
   const [toIndex, setToIndex] = useState<number | null>(null);
   const [shuffle, setShuffle] = useState(false);
+  const [reversed, setReversed] = useState(false);
 
   function start() {
     const query = new URLSearchParams();
     if (fromIndex !== null) query.set("from", String(fromIndex));
     if (toIndex !== null) query.set("to", String(toIndex));
     if (shuffle) query.set("shuffle", "1");
+    if (reversed) query.set("reversed", "1");
     navigate(`/deck/${deck.id}/story?${query.toString()}`);
   }
 
@@ -231,6 +233,14 @@ function TrainRangeDialog({ deck, onClose }: { deck: Deck; onClose: () => void }
           onChange={(event) => setShuffle(event.target.checked)}
         />
         Shuffle the order
+      </label>
+      <label className="checkbox">
+        <input
+          type="checkbox"
+          checked={reversed}
+          onChange={(event) => setReversed(event.target.checked)}
+        />
+        Show the back first
       </label>
     </Modal>
   );
